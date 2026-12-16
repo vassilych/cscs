@@ -58,7 +58,8 @@ app.MapGet("/health", (SandboxRunner runner) =>
         apiKeyRequired,
         // "windows" only takes effect on Windows; anywhere else it reports as requested-but-inactive.
         isolation = runner.UseWindowsIsolation ? "windows"
-            : string.Equals(runner.Options.Isolation, "windows", StringComparison.OrdinalIgnoreCase) ? "windows-requested-inactive"
+            : runner.UseLinuxIsolation ? "linux"
+            : !string.Equals(runner.Options.Isolation, "none", StringComparison.OrdinalIgnoreCase) ? runner.Options.Isolation + "-requested-inactive"
             : "none",
         // The last failure to start an isolated worker, so a broken deploy can be diagnosed from
         // outside: a virtual service account often cannot write to the Windows event log.

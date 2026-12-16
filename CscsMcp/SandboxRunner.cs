@@ -30,8 +30,15 @@ public sealed class SandboxOptions
     /// and the OS account. "windows": each worker also runs inside an AppContainer (no network, no
     /// file access beyond the runs directory and its own binaries) placed in a Job Object (hard
     /// memory cap, no child processes, killed when the run ends). Ignored off Windows.
+    /// "linux" (2026-12-16, for the Linux server after the Windows one was lost): each worker runs
+    /// under bubblewrap in its own user, network, PID and IPC namespaces with all capabilities dropped:
+    /// no network at all (not even localhost), and the only paths it sees are /usr (read-only), its own
+    /// binaries (read-only), an empty /tmp and its per-run working directory. Ignored off Linux.
     /// </summary>
     public string Isolation { get; set; } = "none";
+
+    /// <summary>The bubblewrap binary for "linux" isolation.</summary>
+    public string BwrapPath { get; set; } = "/usr/bin/bwrap";
 
     /// <summary>
     /// Where per-run working directories are created in "windows" isolation. Its ACL must grant the
@@ -284,6 +291,11 @@ public sealed class SandboxRunner : IDisposable
         OperatingSystem.IsWindows() &&
         string.Equals(_options.Isolation, "windows", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>True when each worker should run under bubblewrap (no network, almost no files). Linux only.</summary>
+    public bool UseLinuxIsolation =>
+        OperatingSystem.IsLinux() &&
+        string.Equals(_options.Isolation, "linux", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>When and why the last isolated launch failed; null while none has. Shown by /health.</summary>
     public string? LastIsolationError { get; private set; }
 
@@ -483,7 +495,47 @@ public sealed class SandboxRunner : IDisposable
         {
             info.Environment[key] = value;
         }
+        if (UseLinuxIsolation)
+        {
+            WrapInBubblewrap(info, path, workDir);
+        }
         return info;
+    }
+
+    /// <summary>
+    /// "linux" isolation: the worker command becomes the tail of a bubblewrap command line. Order matters:
+    /// the empty /tmp is mounted before the per-run directory (which lives under /tmp) is bound into it.
+    /// Environment, stdin/stdout and the working directory pass through unchanged; killing bwrap (the
+    /// process tree) also ends the worker, and --die-with-parent covers the service dying.
+    /// </summary>
+    void WrapInBubblewrap(ProcessStartInfo info, string sandboxPath, string workDir)
+    {
+        var command = new List<string> { info.FileName };
+        command.AddRange(info.ArgumentList);
+        var sandboxDir = Path.GetDirectoryName(Path.GetFullPath(sandboxPath))!;
+
+        info.FileName = _options.BwrapPath;
+        info.ArgumentList.Clear();
+        foreach (var a in new[]
+        {
+            "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+            "--ro-bind", "/usr", "/usr",
+            "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
+            "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin",
+            "--proc", "/proc", "--dev", "/dev",
+            "--tmpfs", "/tmp",
+            "--ro-bind", sandboxDir, sandboxDir,
+            "--bind", workDir, workDir,
+            "--chdir", workDir,
+            "--hostname", "sandbox",
+        })
+        {
+            info.ArgumentList.Add(a);
+        }
+        foreach (var c in command)
+        {
+            info.ArgumentList.Add(c);
+        }
     }
 
     /// <summary>
