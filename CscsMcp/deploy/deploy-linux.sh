@@ -34,6 +34,13 @@ for a in "$@"; do
     esac
 done
 
+# Check the SSH connection first, so a closed one fails now and not after a minute of building. Our servers
+# ask for a 6-digit code at login, which scp and this script cannot answer: open the connection beforehand.
+if [ "$BUILD_ONLY" = 0 ] && ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" true 2>/dev/null; then
+    echo "error: no SSH connection to $HOST that works without a prompt. Open it first:  ssh -fN $HOST" >&2
+    exit 1
+fi
+
 mkdir -p "$OUT_DIR"
 rm -rf "$STAGE" "$TGZ"
 mkdir -p "$STAGE/app"
