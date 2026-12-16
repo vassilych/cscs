@@ -185,6 +185,41 @@ hostname resolves.
 **4. Check it**: `https://cscs.brainpingpong.com/health` should report `"status": "ok"`,
 `"sandboxFound": true` and `"apiKeyRequired": false`.
 
+## Deploy on Linux (server2, since 2026-12-16)
+
+The playground moved to a Linux server after the Windows server was lost. There, `"Isolation": "linux"`
+runs every worker under **bubblewrap**: its own user, network, PID and IPC namespaces, all capabilities
+dropped, no network at all (not even localhost), and only `/usr` (read-only), its own binaries (read-only),
+an empty `/tmp` and its run directory visible. It plays the part AppContainer plays on Windows.
+
+**Install and every update**, from the Mac (needs SSH to the server with sudo there):
+
+```bash
+CscsMcp/deploy/deploy-linux.sh            # ssh host "server2"
+CscsMcp/deploy/deploy-linux.sh HOST       # another ssh host
+CscsMcp/deploy/deploy-linux.sh --build-only
+```
+
+It publishes server and worker self-contained for linux-x64 (no .NET needed on the server), copies the
+package over, and on the server:
+
+- installs `bubblewrap` and creates the system user `cscs` (no login) if they are missing;
+- unpacks to `/opt/cscs.new`, keeping the server's own `/opt/cscs/appsettings.json` (a first install
+  gets `Urls` `http://0.0.0.0:17578`, `Isolation` `linux`, `TrustForwardedHeaders` `true`);
+- writes `cscs-playground.service` only if it doesn't exist: user `cscs`, `PrivateTmp`,
+  `ProtectSystem=strict`, `ProtectHome`, the BrainPingPong secrets and database made inaccessible,
+  `CPUQuota=200%`, `MemoryMax=2G`;
+- swaps the new version in (the old one stays as `/opt/cscs.prev`), restarts, and checks `/health`
+  (`"isolation":"linux"`) and one real script run. If either fails, it puts the old version back.
+
+It never touches the firewall. Open port 17578 to Cloudflare's IP ranges only, once (with ufw:
+one `ufw allow proto tcp from RANGE to any port 17578` per range). Cloudflare sends
+`cscs.brainpingpong.com` to port 17578 with an Origin Rule.
+
+Note: Cloudflare's Browser Integrity Check answers clients with Python's default User-Agent with
+error 1010. Claude, ChatGPT, Cursor and curl get through; a hand-written Python client must set a
+User-Agent.
+
 ## Turn on AppContainer + Job Object isolation (recommended, Windows)
 
 This adds OS-enforced containment (layer 7 above) on top of the interpreter's own. It is worth
